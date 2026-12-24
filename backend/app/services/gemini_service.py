@@ -23,6 +23,46 @@ from app.schemas import (
 # Cap recent conversation history sent per turn so input tokens & TTFT stay flat.
 MAX_HISTORY_TURNS = 12
 
+# Strict JSON schemas for Groq structured outputs (prevents json_validate_failed errors).
+_CHAT_JSON_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "mode": {"type": "string", "enum": ["in_character", "safety_breakout"]},
+        "reply": {"type": "string"},
+        "trust_level": {"type": "integer"},
+        "tone_detected": {
+            "type": "string",
+            "enum": ["patient", "neutral", "rushed", "distressed"],
+        },
+        "emotional_state": {"type": "string"},
+    },
+    "required": ["mode", "reply", "trust_level", "tone_detected", "emotional_state"],
+    "additionalProperties": False,
+}
+
+_FEEDBACK_CATEGORY_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "score": {"type": "integer"},
+        "summary": {"type": "string"},
+    },
+    "required": ["score", "summary"],
+    "additionalProperties": False,
+}
+
+_FEEDBACK_JSON_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "communication": _FEEDBACK_CATEGORY_SCHEMA,
+        "consent": _FEEDBACK_CATEGORY_SCHEMA,
+        "dignity": _FEEDBACK_CATEGORY_SCHEMA,
+        "strength": {"type": "string"},
+        "next_step": {"type": "string"},
+    },
+    "required": ["communication", "consent", "dignity", "strength", "next_step"],
+    "additionalProperties": False,
+}
+
 # Module-level singleton clients reused across all requests.
 _gemini_client: genai.Client | None = None
 _gemini_client_key: str = ""
@@ -138,52 +178,38 @@ def _normalize_feedback_dict(data: dict[str, Any]) -> FeedbackResponse:
     )
 
 
-def _normalize_turns(
+def _build_chat_user_prompt(
     history: list[HistoryMessage],
     latest_message: str,
     trust_level: int,
-) -> list[tuple[str, str]]:
-    """Keep the most recent MAX_HISTORY_TURNS as clean alternating user/assistant turns."""
+) -> str:
+    """Format recent history inside a single user turn so the model never mimics plain-text assistant turns."""
     recent_history = history[-MAX_HISTORY_TURNS:] if len(history) > MAX_HISTORY_TURNS else history
-    normalized_turns: list[tuple[str, str]] = []
-
-    for msg in recent_history:
-        role = "user" if msg.role == "user" else "assistant"
-        text = msg.content.strip()
-        if not text:
-            continue
-        if normalized_turns and normalized_turns[-1][0] == role:
-            prev_role, prev_text = normalized_turns[-1]
-            normalized_turns[-1] = (prev_role, f"{prev_text}\n{text}")
-        else:
-            normalized_turns.append((role, text))
-
     latest_clean = latest_message.strip()
+
+    # Avoid duplicating the latest message if the caller already appended it to history.
     if (
-        normalized_turns
-        and normalized_turns[-1][0] == "user"
-        and normalized_turns[-1][1].strip() == latest_clean
+        recent_history
+        and recent_history[-1].role == "user"
+        and recent_history[-1].content.strip() == latest_clean
     ):
-        normalized_turns.pop()
+        recent_history = recent_history[:-1]
 
-    if normalized_turns and normalized_turns[0][0] == "assistant":
-        normalized_turns.insert(
-            0,
-            (
-                "user",
-                "[Context: Student enters Margaret's room to check in about her shower.]",
-            ),
-        )
+    lines: list[str] = []
+    if recent_history:
+        lines.append("Recent conversation:")
+        for msg in recent_history:
+            text = msg.content.strip()
+            if not text:
+                continue
+            speaker = "Student" if msg.role == "user" else "Margaret"
+            lines.append(f"{speaker}: {text}")
+        lines.append("")
 
-    latest_with_context = f"[trust_level: {trust_level}/100] Student: {latest_clean}"
-
-    if normalized_turns and normalized_turns[-1][0] == "user":
-        prev_role, prev_text = normalized_turns[-1]
-        normalized_turns[-1] = (prev_role, f"{prev_text}\n{latest_with_context}")
-    else:
-        normalized_turns.append(("user", latest_with_context))
-
-    return normalized_turns
+    lines.append(f"[Current trust_level: {trust_level}/100]")
+    lines.append(f"Latest student message: {latest_clean}")
+    lines.append("Respond with the required JSON object only.")
+    return "\n".join(lines)
 
 
 def _format_transcript(history: list[HistoryMessage]) -> str:
@@ -201,6 +227,8 @@ async def _call_groq_json(
     api_key: str,
     model_name: str,
     messages: list[dict[str, str]],
+    schema_name: str,
+    schema: dict[str, Any],
     temperature: float,
     max_tokens: int,
     reasoning_effort: str | None = None,
@@ -209,22 +237,42 @@ async def _call_groq_json(
     kwargs: dict[str, Any] = {
         "model": model_name,
         "messages": messages,
-        "response_format": {"type": "json_object"},
+        "response_format": {
+            "type": "json_schema",
+            "json_schema": {
+                "name": schema_name,
+                "strict": True,
+                "schema": schema,
+            },
+        },
         "temperature": temperature,
         "max_tokens": max_tokens,
     }
     if reasoning_effort:
         kwargs["reasoning_effort"] = reasoning_effort
 
-    try:
-        response = await client.chat.completions.create(**kwargs)
-    except GroqAPIError as exc:
-        raise GeminiServiceError(f"Groq API error: {exc.message or exc}") from exc
-    except Exception as exc:
-        raise GeminiServiceError(f"Failed to contact Groq service: {exc}") from exc
+    last_error: Exception | None = None
+    for attempt in range(2):
+        try:
+            response = await client.chat.completions.create(**kwargs)
+            content = response.choices[0].message.content or ""
+            return _parse_json_text(content, "Groq")
+        except GroqAPIError as exc:
+            last_error = exc
+            err_text = str(exc)
+            # Retry once on transient JSON validation or server hiccup.
+            if attempt == 0 and ("json_validate_failed" in err_text or "503" in err_text):
+                continue
+            raise GeminiServiceError(f"Groq API error: {exc.message or exc}") from exc
+        except GeminiServiceError as exc:
+            last_error = exc
+            if attempt == 0:
+                continue
+            raise
+        except Exception as exc:
+            raise GeminiServiceError(f"Failed to contact Groq service: {exc}") from exc
 
-    content = response.choices[0].message.content or ""
-    return _parse_json_text(content, "Groq")
+    raise GeminiServiceError(f"Groq API error: {last_error}")
 
 
 async def generate_chat_reply(payload: ChatRequest) -> ChatResponse:
@@ -236,15 +284,18 @@ async def generate_chat_reply(payload: ChatRequest) -> ChatResponse:
             "backend/.env and restart the backend server."
         )
 
-    turns = _normalize_turns(payload.history, payload.message, payload.trust_level)
+    user_prompt = _build_chat_user_prompt(payload.history, payload.message, payload.trust_level)
 
     if settings.active_provider == "groq":
-        messages = [{"role": "system", "content": MARGARET_SYSTEM_PROMPT}]
-        messages.extend({"role": role, "content": text} for role, text in turns)
         data = await _call_groq_json(
             api_key=settings.groq_api_key,
             model_name=settings.groq_model,
-            messages=messages,
+            messages=[
+                {"role": "system", "content": MARGARET_SYSTEM_PROMPT},
+                {"role": "user", "content": user_prompt},
+            ],
+            schema_name="chat_response",
+            schema=_CHAT_JSON_SCHEMA,
             temperature=0.6,
             max_tokens=320,
             reasoning_effort="low",
@@ -253,17 +304,10 @@ async def generate_chat_reply(payload: ChatRequest) -> ChatResponse:
 
     # Async Gemini path with singleton client, capped output tokens, and thinking disabled.
     client = _get_gemini_client(settings.gemini_api_key)
-    contents = [
-        types.Content(
-            role="user" if role == "user" else "model",
-            parts=[types.Part.from_text(text=text)],
-        )
-        for role, text in turns
-    ]
     try:
         response = await client.aio.models.generate_content(
             model=settings.gemini_model,
-            contents=contents,
+            contents=user_prompt,
             config=types.GenerateContentConfig(
                 system_instruction=MARGARET_SYSTEM_PROMPT,
                 response_mime_type="application/json",
@@ -300,7 +344,8 @@ async def generate_session_feedback(payload: FeedbackRequest) -> FeedbackRespons
     user_prompt = (
         f"final_trust_level: {payload.final_trust_level}/100\n"
         f"safety_triggered: {str(payload.safety_triggered).lower()}\n\n"
-        f"Transcript:\n{transcript}"
+        f"Transcript:\n{transcript}\n\n"
+        f"Respond with the required JSON object only."
     )
 
     if settings.active_provider == "groq":
@@ -311,6 +356,8 @@ async def generate_session_feedback(payload: FeedbackRequest) -> FeedbackRespons
                 {"role": "system", "content": FEEDBACK_SYSTEM_PROMPT},
                 {"role": "user", "content": user_prompt},
             ],
+            schema_name="feedback_response",
+            schema=_FEEDBACK_JSON_SCHEMA,
             temperature=0.3,
             max_tokens=900,
             reasoning_effort="low",

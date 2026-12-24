@@ -45,7 +45,7 @@ export default function App() {
   const [mode, setMode] = useState('in_character');
   const [safetyTriggered, setSafetyTriggered] = useState(false);
   const [safetyMessage, setSafetyMessage] = useState('');
-  const [currentSubtitle, setCurrentSubtitle] = useState(INITIAL_GREETING);
+  const [latestReply, setLatestReply] = useState('');
 
   const [isThinking, setIsThinking] = useState(false);
   const [isEnding, setIsEnding] = useState(false);
@@ -90,14 +90,12 @@ export default function App() {
     isSpeechSupported,
     isListening,
     isSpeaking,
-    isMuted,
     interimTranscript,
     micError,
     toggleListening,
     stopListening,
     speak,
     stopSpeaking,
-    toggleMute,
     clearMicError,
   } = useVoice({
     onFinalTranscript: handleVoiceTranscript,
@@ -138,7 +136,7 @@ export default function App() {
 
         setTrustLevel(nextTrust);
         setEmotionalState(result.emotional_state || (nextMode === 'safety_breakout' ? 'Roleplay Paused' : 'Hesitant'));
-        setCurrentSubtitle(nextReply);
+        setLatestReply(nextReply);
         setMode(nextMode);
 
         // Annotate the student's turn with the detected tone inside the transcript.
@@ -168,7 +166,7 @@ export default function App() {
         }
       } catch (err) {
         setApiError(
-          err?.message || 'Could not reach the backend server. Ensure FastAPI is running on port 8000.'
+          err?.message || 'Could not reach the backend server. Ensure FastAPI is running on port 8001.'
         );
       } finally {
         setIsThinking(false);
@@ -219,15 +217,10 @@ export default function App() {
     setMode('in_character');
     setSafetyTriggered(false);
     setSafetyMessage('');
-    setCurrentSubtitle(INITIAL_GREETING);
+    setLatestReply('');
     setIsTranscriptOpen(false);
     setView('simulator');
   }, [clearMicError, stopListening, stopSpeaking]);
-
-  const handleReplay = useCallback(() => {
-    if (!currentSubtitle) return;
-    speak(currentSubtitle, { variant: isSafety ? 'safety' : 'margaret', force: true });
-  }, [currentSubtitle, isSafety, speak]);
 
   return (
     <div
@@ -264,16 +257,13 @@ export default function App() {
         <>
           <main className="flex flex-1 flex-col items-center justify-center py-6 sm:py-8">
             <MargaretStage
-              subtitle={currentSubtitle}
+              reply={latestReply}
               emotionalState={emotionalState}
               isListening={isListening}
               isSpeaking={isSpeaking}
               isThinking={isThinking}
               isSafety={isSafety}
-              isMuted={isMuted}
               interimTranscript={interimTranscript}
-              onReplay={handleReplay}
-              onToggleMute={toggleMute}
             />
 
             {isSafety && (

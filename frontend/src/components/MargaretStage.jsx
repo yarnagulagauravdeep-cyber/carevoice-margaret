@@ -1,4 +1,4 @@
-import { Loader2, RotateCcw, ShieldCheck, Volume2, VolumeX } from 'lucide-react';
+import { Loader2, ShieldCheck } from 'lucide-react';
 
 function getEmotionTextClass(emotionalState, isSafety) {
   if (isSafety) return 'text-rose-200/90 border-rose-400/30 bg-rose-500/12';
@@ -26,16 +26,13 @@ function getEmotionTextClass(emotionalState, isSafety) {
 }
 
 export default function MargaretStage({
-  subtitle,
+  reply,
   emotionalState,
   isListening,
   isSpeaking,
   isThinking,
   isSafety,
-  isMuted,
   interimTranscript,
-  onReplay,
-  onToggleMute,
 }) {
   const ringBorder = isSafety
     ? 'border-rose-300/30'
@@ -88,7 +85,7 @@ export default function MargaretStage({
       </div>
 
       {/* Name & emotional state */}
-      <div className="mt-4 flex items-center justify-center gap-3">
+      <div className="mt-5 flex items-center justify-center gap-3">
         <h2 className="font-display text-2xl font-normal tracking-tight text-[#f4efe6] sm:text-3xl">
           {isSafety ? 'Facilitator' : 'Margaret'}
         </h2>
@@ -102,53 +99,20 @@ export default function MargaretStage({
         </span>
       </div>
 
-      {/* Live subtitle */}
-      <div
-        className={`mt-7 w-full max-w-2xl rounded-2xl px-6 py-5 sm:px-8 sm:py-6 ${
-          isSafety ? 'glass-panel-safety' : 'glass-panel-warm'
-        }`}
-      >
-        <p
-          key={subtitle}
-          className="animate-soft-fade-up font-display text-lg leading-relaxed text-[#f4efe6]/95 sm:text-xl"
-        >
-          “{subtitle}”
-        </p>
-
-        <div className="mt-4 flex items-center justify-center gap-3">
-          <button
-            type="button"
-            onClick={onReplay}
-            className="inline-flex cursor-pointer items-center gap-1.5 rounded-md px-2 py-1 text-[11px] text-[#f4efe6]/50 transition hover:text-[#f4efe6]/85"
-            title="Replay audio"
+      {/* Show reply only after Margaret replies (facilitator message is shown in SafetyBanner) */}
+      {reply && !isSafety && (
+        <div className="animate-soft-fade-up mt-6 w-full max-w-2xl rounded-2xl glass-panel-warm px-6 py-4 sm:px-8 sm:py-5">
+          <p
+            key={reply}
+            className="font-display text-lg leading-relaxed text-[#f4efe6]/95 sm:text-xl"
           >
-            <RotateCcw className="h-3.5 w-3.5" strokeWidth={1.6} />
-            <span>Replay</span>
-          </button>
-          <span className="text-[#f4efe6]/15">·</span>
-          <button
-            type="button"
-            onClick={onToggleMute}
-            className="inline-flex cursor-pointer items-center gap-1.5 rounded-md px-2 py-1 text-[11px] text-[#f4efe6]/50 transition hover:text-[#f4efe6]/85"
-            title={isMuted ? 'Unmute voice' : 'Mute voice'}
-          >
-            {isMuted ? (
-              <>
-                <VolumeX className="h-3.5 w-3.5 text-amber-200/80" strokeWidth={1.6} />
-                <span>Muted</span>
-              </>
-            ) : (
-              <>
-                <Volume2 className="h-3.5 w-3.5" strokeWidth={1.6} />
-                <span>Voice On</span>
-              </>
-            )}
-          </button>
+            “{reply}”
+          </p>
         </div>
-      </div>
+      )}
 
       {/* Live listening transcript */}
-      <div className="mt-4 min-h-[24px] w-full max-w-xl">
+      <div className="mt-5 min-h-[24px] w-full max-w-xl">
         {isListening && (
           <p className="animate-soft-fade-up text-sm italic text-amber-100/75">
             {interimTranscript ? `“${interimTranscript}”` : 'Listening...'}
